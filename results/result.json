@@ -1,0 +1,17 @@
+{
+ "name": "wslb_pubn",
+ "group": "B11",
+ "stage": "S-train",
+ "verdict": "fail",
+ "reason": "not above the reference",
+ "metric": "test F1 (positive class)",
+ "value": 0.0,
+ "chance": 0.0,
+ "first10_loss": 0.11194,
+ "last10_loss": 0.0176,
+ "gpu_h": 0.024,
+ "gpu": "0",
+ "seed": 777,
+ "date": "2026-12-30 07:34",
+ "notes": "PUbN (Hsieh et al. 2019): sigma(x) = P(labelled | x) estimated by a PN classifier (P + bN vs U), then the PUbN risk: pi x positive risk + rho x biased-negative risk + the remaining negative risk (U with sigma <= eta weighted 1 - sigma, P and bN with sigma > eta weighted (1 - sigma) / sigma), eta = 0.7 quantile of sigma on U; sigmoid loss; positive class G, prior 0.018, rho 0.163, eta 0.059, biased negatives from 10 classes (3685 labelled), 3000 steps; seed 777"
+}
