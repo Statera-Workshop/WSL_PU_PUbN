@@ -94,19 +94,19 @@ def kmeans_t(X, k, iters=30, g=None):
 
 def hungarian_miou(pred, gt, k=19):
     from scipy.optimize import linear_sum_assignment
-    v = gt != 255
-    p, t = pred[v].long(), gt[v].long()
-    conf = torch.bincount(p * k + t, minlength=k * k).view(k, k).cpu().numpy()
+    conf = torch.zeros(k * k, dtype=torch.long, device=gt.device)
+    for i in range(0, len(gt), 64):                                # chunked: no full-size int64 copies
+        p, t = pred[i:i + 64].long(), gt[i:i + 64].long()
+        v = t != 255
+        conf += torch.bincount(p[v] * k + t[v], minlength=k * k)
+    conf = conf.view(k, k).cpu().numpy()                           # rows = clusters, cols = classes
     r, c = linear_sum_assignment(-conf)
-    mapping = np.zeros(k, int)
-    mapping[r] = c
-    mp = torch.from_numpy(mapping).to(p.device)[p]
     ious = []
-    for cl in range(k):
-        inter = ((mp == cl) & (t == cl)).sum().item()
-        union = ((mp == cl) | (t == cl)).sum().item()
-        if (t == cl).any():
-            ious.append(inter / max(union, 1))
+    for ri, ci in zip(r, c):
+        tp = conf[ri, ci]
+        union = conf[ri, :].sum() + conf[:, ci].sum() - tp
+        if conf[:, ci].sum() > 0:
+            ious.append(tp / max(union, 1))
     return float(np.mean(ious))
 
 
@@ -120,18 +120,16 @@ def run_useg(m, a, run, dev, rng, s):
     def feats(x):
         return torch.cat([bb(x[i:i + 16]) for i in range(0, len(x), 16)])
 
-    def evaluate(fn):
-        out = []
+    def cluster_eval(fn, C):                                   # batch-wise (12-30: whole-val features ran OOM)
+        preds = []
         with torch.no_grad():
             for i in range(0, len(xva), 16):
-                out.append(fn(bb(xva[i:i + 16])))
-        return torch.cat(out)                                                    # [N, D, 24, 80]
-
-    def cluster_eval(fv, C):
-        N, D, H, W = fv.shape
-        a_ = torch.cdist(F.normalize(fv.permute(0, 2, 3, 1).reshape(-1, D), dim=1), C).argmin(1).view(N, 1, H, W)
-        up = F.interpolate(a_.float(), size=yva.shape[-2:], mode="nearest")[:, 0].long()
-        return hungarian_miou(up, yva)
+                fv = fn(bb(xva[i:i + 16]))
+                N, D, H, W = fv.shape
+                a_ = torch.cdist(F.normalize(fv.permute(0, 2, 3, 1).reshape(-1, D), dim=1), C).argmin(1)
+                up = F.interpolate(a_.view(N, 1, H, W).float(), size=yva.shape[-2:], mode="nearest")[:, 0]
+                preds.append(up.to(torch.uint8))
+        return hungarian_miou(torch.cat(preds), yva)
 
     def fit_centroids(fn, n_frames=200):
         sub = torch.from_numpy(rng.choice(len(xtr), min(n_frames, len(xtr)), replace=False)).to(dev)
@@ -141,7 +139,7 @@ def run_useg(m, a, run, dev, rng, s):
         X = X[torch.from_numpy(rng.choice(len(X), min(60000, len(X)), replace=False)).to(dev)]
         return F.normalize(kmeans_t(X, 19, g=g), dim=1)
     ident = lambda f: f  # noqa: E731
-    ref = cluster_eval(evaluate(ident), fit_centroids(ident))
+    ref = cluster_eval(ident, fit_centroids(ident))
     lg = logger(run)
     step = 0
     if m == "stego":
@@ -204,7 +202,7 @@ def run_useg(m, a, run, dev, rng, s):
                 break
         fn = lambda f: head(f)  # noqa: E731
     head.eval()
-    val = cluster_eval(evaluate(fn), fit_centroids(fn))
+    val = cluster_eval(fn, fit_centroids(fn))
     return val, ref, "val mIoU (19 clusters, Hungarian-matched)", \
         f"; {len(xtr)} train / {len(xva)} val frames; reference = k-means on the frozen features; {step + 1} steps"
 
